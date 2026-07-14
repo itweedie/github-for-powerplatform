@@ -1,14 +1,39 @@
-
-
 # Power Platform Solution CI/CD Template
 
 This is a **template repository** for implementing automated CI/CD pipelines for Power Platform solutions using GitHub Actions and the Power Platform CLI (PAC CLI).
 
+## 📖 Description
+
+Template repository for automating Power Platform solution CI/CD using GitHub Actions. Includes workflows for exporting, building, and deploying Power Apps, Power Automate, and other components across multiple environments.
+
+### Key Features
+
+- **Dual Workflow Options**: Choose between PAC CLI direct installation or Microsoft Power Platform Tools marketplace actions
+- **Complete Solution Lifecycle**: Export from development, build artifacts, and deploy to target environments
+- **Automated Processes**: Reduce manual errors and streamline solution deployments
+- **Branch-Based Development**: Maintain solution source control with Git integration
+- **Environment Flexibility**: Deploy to multiple environments (dev, test, production)
+
+### Ideal For
+
+- Organizations implementing ALM for Power Platform
+- Teams looking to automate Power Platform deployments
+- Developers transitioning to professional DevOps practices
+- Projects requiring version control for Power Platform solutions
+
+
 ## 🎯 Overview
 
-This template provides three simple workflows to manage Power Platform solutions:
+This template provides **two different workflow approaches**, each with three stages to manage Power Platform solutions:
 
-1. **Stage A: Export** - Export solutions from your dev environment to the 'dev' branch
+### Workflow Types
+
+1. **PAC CLI Workflows** - Direct PAC CLI installation from NuGet
+2. **Power Platform Tools Workflows** - Uses Microsoft marketplace actions
+
+### Three Stages (Available in Both Workflow Types)
+
+1. **Stage A: Export** - Export solutions from your dev environment to a branch
 2. **Stage B: Build** - Package solutions into deployable artifacts
 3. **Stage C: Deploy** - Deploy solutions to target environments
 
@@ -29,15 +54,38 @@ graph LR
 
 ### Simple Three-Step Process
 
-1. **Stage A**: Run workflow to export solution to branch 'dev'
-2. **Stage B**: Run workflow to build a new artifact
-3. **Stage C**: Deploy the new solution using the artifact
+1. **Stage A**: Export solution from source environment to a branch
+2. **Stage B**: Build solution artifact from source
+3. **Stage C**: Deploy solution artifact to target environment
 
-| Workflow | File | Purpose |
-|----------|------|---------|
-| **Stage A: Export to GitHub** | `stage-a-pac-cli-export-to-github.yml` | Export solution from dev environment to 'dev' branch |
-| **Stage B: Build Solution** | `stage-b-pac-cli-build-solution.yml` | Package solution into deployable artifact |
-| **Stage C: Import Solution** | `stage-c-pac-cli-import-solution.yml` | Deploy solution to target environment |
+### Available Workflows
+
+#### PAC CLI Workflows (Direct NuGet Installation)
+
+| Stage | Workflow | File | Purpose |
+|-------|----------|------|---------|
+| **A** | Export to GitHub | `pac-cli-stage-a-export-to-github.yml` | Export solution from dev environment to branch |
+| **B** | Build Solution | `pac-cli-stage-b-build-solution.yml` | Package solution into deployable artifact |
+| **C** | Import Solution | `pac-cli-stage-c-import-solution.yml` | Deploy solution to target environment |
+
+#### Power Platform Tools Workflows (Marketplace Actions)
+
+| Stage | Workflow | File | Purpose |
+|-------|----------|------|---------|
+| **A** | Export to GitHub | `pptools-stage-a-export-to-github.yml` | Export solution from dev environment to branch |
+| **B** | Build Solution | `pptools-stage-b-build-solution.yml` | Package solution into deployable artifact |
+| **C** | Import Solution | `pptools-stage-c-import-solution.yml` | Deploy solution to target environment |
+
+### Key Differences Between Workflow Types
+
+| Feature | PAC CLI Workflows | Power Platform Tools Workflows |
+|---------|-------------------|-------------------------------|
+| **Installation Method** | Downloads PAC CLI directly from NuGet | Uses Microsoft marketplace action |
+| **Setup Steps** | 3 steps (Checkout, Install, Verify) | 3 steps (Checkout, Install, Add to PATH) |
+| **Build Commands** | Direct `pac solution pack` commands | Uses `pack-solution@v1` marketplace action |
+| **Recommended For** | Direct control, custom scripting | Simplified marketplace integration |
+
+**Both workflow types provide the same functionality - choose based on your preference!**
 
 
 ## 🛠️ Getting Started
@@ -70,30 +118,41 @@ graph LR
 2. **Configure Secrets & Variables**
    - Add the secrets and variables listed above
 
-3. **Run the Workflows**
+3. **Choose Your Workflow Type**
+   - **PAC CLI Workflows**: Direct control with NuGet installation
+   - **PPTools Workflows**: Marketplace actions integration
+   - Both provide identical functionality!
+
+4. **Run the Workflows**
    - Go to Actions tab
-   - Follow the suggested workflow: Stage A → Stage B → Stage C
+   - Select your preferred workflow type (PAC CLI or PPTools)
+   - Follow the three-stage process: Stage A → Stage B → Stage C
 
 ## 📚 Workflow Details
 
 ### Stage A: Export to GitHub
 
-**File**: `.github/workflows/stage-a-pac-cli-export-to-github.yml`
+**PAC CLI File**: `.github/workflows/pac-cli-stage-a-export-to-github.yml`  
+**PPTools File**: `.github/workflows/pptools-stage-a-export-to-github.yml`
 
-**Purpose**: Export your solution from the dev environment to the 'dev' branch
+**Purpose**: Export your solution from the source environment to a specified branch
 
-**What it does**:
-- Increments solution version in source environment
-- Exports both managed and unmanaged solution files
-- Unpacks solution to source control files
-- Extracts environment variables and connection references
-- Creates deployment settings file
-- Commits all files to the 'dev' branch
+**Stages**:
+1. Checkout repository
+2. Install PAC CLI (via NuGet or marketplace action)
+3. Verify/Configure PAC CLI
+4. Authenticate to Power Platform
+5. Increment solution version in source environment
+6. Export solution (managed and unmanaged)
+7. Unpack solution to source control
+8. Extract environment variables and connection references
+9. Create deployment settings file
+10. Commit and push to specified branch
 
 **Inputs**:
-- Environment URL (your dev environment)
+- Environment URL (your source environment)
 - Solution Name
-- Branch Name (use 'dev')
+- Branch Name (e.g., 'dev', 'main', 'feature/solution-updates')
 
 **Outputs**:
 - Solution files in `solutions/{SolutionName}/`
@@ -104,14 +163,20 @@ graph LR
 
 ### Stage B: Build Solution
 
-**File**: `.github/workflows/stage-b-pac-cli-build-solution.yml`
+**PAC CLI File**: `.github/workflows/pac-cli-stage-b-build-solution.yml`  
+**PPTools File**: `.github/workflows/pptools-stage-b-build-solution.yml`
 
-**Purpose**: Package the solution into a deployable artifact
+**Purpose**: Package the solution from source into deployable artifact(s)
 
-**What it does**:
-- Packs solution source files into deployable zip files
-- Creates managed and/or unmanaged packages
-- Uploads as GitHub artifacts with a build number
+**Stages**:
+1. Checkout repository
+2. Install PAC CLI (via NuGet or marketplace action)
+3. Verify/Configure PAC CLI
+4. Verify solution source files exist
+5. Prepare output directory
+6. Pack unmanaged solution (if selected)
+7. Pack managed solution (if selected)
+8. Upload artifacts with build number
 
 **Inputs**:
 - Solution Name
@@ -123,19 +188,25 @@ graph LR
 
 ### Stage C: Import Solution to Environment
 
-**File**: `.github/workflows/stage-c-pac-cli-import-solution.yml`
+**PAC CLI File**: `.github/workflows/pac-cli-stage-c-import-solution.yml`  
+**PPTools File**: `.github/workflows/pptools-stage-c-import-solution.yml`
 
-**Purpose**: Deploy the solution to your target environment
+**Purpose**: Deploy the solution artifact to your target environment
 
-**What it does**:
-- Downloads the specified build artifact
-- Authenticates to target environment
-- Imports the solution
-- Activates plugins and publishes workflows (optional)
+**Stages**:
+1. Checkout repository
+2. Install PAC CLI (via NuGet or marketplace action)
+3. Verify/Configure PAC CLI
+4. Download specified build artifact
+5. Verify artifact contents
+6. Authenticate to target environment
+7. Import solution to target environment
+8. Publish customizations (if selected)
 
 **Inputs**:
 - Target Environment URL
 - Build Artifact Name (e.g., `SolutionName-solution-123`)
+- Build Workflow Run ID (from Stage B workflow run URL)
 - Solution File (Managed/Unmanaged)
 - Activate Plugins (true/false)
 - Publish Workflows (true/false)
@@ -148,31 +219,36 @@ graph LR
 
 ### Deploying a new canvas app
 
-**Stage A: Export to dev branch**
+> **Note**: Choose either PAC CLI or PPTools workflows - both achieve the same result!
+
+**Stage A: Export to branch**
 ```
 1. Developer creates canvas app in Dev environment
-2. Run "Export to GitHub" workflow
+2. Run "Export to GitHub" workflow (PAC CLI or PPTools)
    - Branch: dev
    - Solution: MyCanvasApp
+   - Environment URL: https://dev.crm.dynamics.com
 3. Solution committed to dev branch ✅
 ```
 
 **Stage B: Build artifact**
 ```
-1. Run "Build Solution" workflow
+1. Run "Build Solution" workflow (PAC CLI or PPTools)
    - Solution: MyCanvasApp
-   - Type: Both
+   - Type: Both (Managed & Unmanaged)
 2. Artifact created: MyCanvasApp-solution-45 ✅
 ```
 
 **Stage C: Deploy to target environment**
 ```
-1. Run "Import Solution to Environment" workflow
+1. Run "Import Solution to Environment" workflow (PAC CLI or PPTools)
    Inputs:
      - Target: https://test.crm.dynamics.com
      - Artifact: MyCanvasApp-solution-45
+     - Build Run ID: 1234567890
      - Solution File: Managed
      - Activate Plugins: true
+     - Publish Workflows: true
 2. Solution deployed ✅
 ```
 
