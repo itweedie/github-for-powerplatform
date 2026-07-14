@@ -1,0 +1,156 @@
+# GitHub Actions workflow to build Power Platform solutions from source
+name: PAC CLI - Stage B - Build Solution
+
+# Trigger: Manual workflow dispatch from GitHub Actions UI
+on:
+  workflow_dispatch:
+    inputs:
+      # The unique name of the solution to build (must match folder name in solutions/)
+      solutionName:
+        description: 'Solution Name'
+        required: true
+      # Choose which solution type to build
+      buildType:
+        description: 'Build Type'
+        required: true
+        type: choice
+        options:
+          - Both (Managed & Unmanaged)
+          - Managed Only
+          - Unmanaged Only
+        default: 'Both (Managed & Unmanaged)'
+
+jobs:
+  pac-cli-build-solution-stage-b:
+    runs-on: windows-latest  # Run on Windows to support PAC CLI
+    
+    steps:
+    # Step 1: Checkout the repository to access solution source files
+    - name: Step 1 - Checkout repository
+      uses: actions/checkout@v5
+
+    # Step 2: Download and install PAC CLI directly from NuGet
+    - name: Step 2 - Download and Install PAC CLI
+      shell: pwsh
+      run: |
+        # Download the latest PAC CLI package from NuGet
+        Write-Host "Downloading PAC CLI..."
+        $pacNugetUrl = "https://www.nuget.org/api/v2/package/Microsoft.PowerApps.CLI"
+        $outPath = "$env:TEMP\pac.nupkg"
+        Invoke-WebRequest -Uri $pacNugetUrl -OutFile $outPath
+        
+        # Extract the NuGet package (it's just a zip file)
+        Write-Host "Extracting PAC CLI..."
+        $extractPath = "$env:TEMP\pac"
+        Expand-Archive -Path $outPath -DestinationPath $extractPath -Force
+        
+        # Add PAC CLI to the system PATH so it can be called from any step
+        Write-Host "Adding PAC CLI to PATH..."
+        $pacPath = "$extractPath\tools"
+        echo "$pacPath" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        
+        Write-Host "PAC CLI installed successfully"
+
+    # Step 3: Verify PAC CLI is working correctly
+    - name: Step 3 - Verify PAC CLI Installation
+      shell: pwsh
+      run: |
+        # Display Test it works and display available commands
+        pac 
+
+    # Step 4: Verify solution source files exist
+    - name: Step 4 - Verify Solution Source
+      shell: pwsh
+      run: |
+        # Check if solution folder exists
+        $solutionPath = ".\solutions\${{ inputs.solutionName }}"
+        if (!(Test-Path $solutionPath)) {
+          Write-Error "Solution folder not found: $solutionPath"
+          exit 1
+        }
+        
+        Write-Host "Solution source found at: $solutionPath"
+        Write-Host "`nSolution contents:"
+        Get-ChildItem -Path $solutionPath -Recurse -Directory | Select-Object -First 10 | ForEach-Object {
+          Write-Host "  - $($_.FullName.Replace((Get-Location).Path, '.'))"
+        }
+
+    # Step 5: Create output directory for packed solutions
+    - name: Step 5 - Prepare Output Directory
+      shell: pwsh
+      run: |
+        # Create directory for build outputs
+        New-Item -ItemType Directory -Path ".\out" -Force
+        Write-Host "Output directory created: .\out"
+
+    # Step 6: Pack Unmanaged Solution (if requested)
+    - name: Step 6 - Pack Unmanaged Solution
+      if: inputs.buildType == 'Both (Managed & Unmanaged)' || inputs.buildType == 'Unmanaged Only'
+      shell: pwsh
+      run: |
+        # Pack the solution source files into an unmanaged zip
+        Write-Host "Packing unmanaged solution: ${{ inputs.solutionName }}"
+        pac solution pack `
+          --zipfile ".\out\${{ inputs.solutionName }}_unmanaged.zip" `
+          --folder ".\solutions\${{ inputs.solutionName }}" `
+          --packagetype Unmanaged
+        
+        Write-Host "Unmanaged solution packed successfully!"
+        
+        # Display file info
+        $fileInfo = Get-Item ".\out\${{ inputs.solutionName }}_unmanaged.zip"
+        Write-Host "File: $($fileInfo.Name)"
+        Write-Host "Size: $([math]::Round($fileInfo.Length / 1MB, 2)) MB"
+
+    # Step 7: Pack Managed Solution (if requested)
+    - name: Step 7 - Pack Managed Solution
+      if: inputs.buildType == 'Both (Managed & Unmanaged)' || inputs.buildType == 'Managed Only'
+      shell: pwsh
+      run: |
+        # Pack the solution source files into a managed zip
+        Write-Host "Packing managed solution: ${{ inputs.solutionName }}"
+        pac solution pack `
+          --zipfile ".\out\${{ inputs.solutionName }}_managed.zip" `
+          --folder ".\solutions\${{ inputs.solutionName }}" `
+          --packagetype Managed
+        
+        Write-Host "Managed solution packed successfully!"
+        
+        # Display file info
+        $fileInfo = Get-Item ".\out\${{ inputs.solutionName }}_managed.zip"
+        Write-Host "File: $($fileInfo.Name)"
+        Write-Host "Size: $([math]::Round($fileInfo.Length / 1MB, 2)) MB"
+
+    # Step 8: Upload solution packages as artifacts
+    - name: Step 8 - Upload Solution Artifacts
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ inputs.solutionName }}-solution-${{ github.run_number }}
+        path: .\out\*.zip
+        retention-days: 90  # Keep artifacts for 90 days
+        if-no-files-found: error  # Fail if no files were created
+
+    # Step 9: Create build summary
+    - name: Step 9 - Build Summary
+      shell: pwsh
+      run: |
+        Write-Host "`n=========================================="
+        Write-Host "BUILD SUMMARY"
+        Write-Host "=========================================="
+        Write-Host "Solution Name: ${{ inputs.solutionName }}"
+        Write-Host "Build Type: ${{ inputs.buildType }}"
+        Write-Host "Build Number: ${{ github.run_number }}"
+        Write-Host "Build Run ID: ${{ github.run_id }}"
+        Write-Host "Artifact Name: ${{ inputs.solutionName }}-solution-${{ github.run_number }}"
+        Write-Host "`nPackaged Files:"
+        Get-ChildItem -Path ".\out\*.zip" | ForEach-Object {
+          Write-Host "  - $($_.Name) ($([math]::Round($_.Length / 1MB, 2)) MB)"
+        }
+        Write-Host "`n=========================================="
+        Write-Host "READY FOR STAGE C (Import Solution)"
+        Write-Host "=========================================="
+        Write-Host "Use these values when running Stage C:"
+        Write-Host "  Build Artifact Name: ${{ inputs.solutionName }}-solution-${{ github.run_number }}"
+        Write-Host "  Build Workflow Run ID: ${{ github.run_id }}"
+        Write-Host "  Solution File: Managed or Unmanaged"
+        Write-Host "=========================================="

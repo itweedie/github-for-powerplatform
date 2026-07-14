@@ -1,0 +1,169 @@
+name: PPTools - Stage C - Import Solution
+
+on:
+  workflow_dispatch:
+    inputs:
+      targetEnvironmentUrl:
+        description: 'Target Environment URL (e.g., https://myenv.crm.dynamics.com)'
+        required: true
+      artifactName:
+        description: 'Build Artifact Name (e.g., SolutionName-solution-123)'
+        required: true
+      buildRunId:
+        description: 'Build Workflow Run ID (from Stage B workflow run URL)'
+        required: true
+      solutionFile:
+        description: 'Solution File to Import'
+        required: true
+        type: choice
+        options:
+          - Managed
+          - Unmanaged
+        default: 'Managed'
+      activatePlugins:
+        description: 'Activate Plugins'
+        required: true
+        type: boolean
+        default: true
+      publishWorkflows:
+        description: 'Publish Workflows'
+        required: true
+        type: boolean
+        default: true
+
+jobs:
+  pptools-stage-c-import-solution:
+
+    runs-on: windows-latest
+    
+    permissions:
+      actions: read  # Required to download artifacts from other workflow runs
+      contents: read  # Required to checkout repository
+
+    steps:
+    # Step 1: Checkout repository (mainly for any deployment settings files)
+    - name: Step 1 - Checkout repository
+      uses: actions/checkout@v5
+
+    # Step 2: Install Power Platform Tools
+    - name: Step 2 - Install Power Platform Tools
+      uses: microsoft/powerplatform-actions/actions-install@v1
+
+    # Step 3: Add PAC CLI to PATH (workaround for ENOENT error)
+    - name: Step 3 - Add PAC CLI to PATH
+      shell: pwsh
+      run: |
+        Write-Host "Searching for pac.exe..."
+        $pacPath = Get-ChildItem -Path $env:TEMP -Filter "pac.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        
+        if ($pacPath) {
+          $pacDir = Split-Path $pacPath.FullName -Parent
+          Write-Host "Found PAC CLI at: $($pacPath.FullName)"
+          Write-Host "Adding to PATH: $pacDir"
+          
+          # Add to PATH for this step and subsequent steps
+          echo "$pacDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$pacDir;$env:PATH"
+          
+          # Verify it works (suppress error since help output goes to stderr)
+          $null = & $pacPath.FullName help 2>&1
+          Write-Host "PAC CLI is ready!"
+        } else {
+          Write-Host "ERROR: pac.exe not found in TEMP directory"
+          exit 1
+        }
+
+    # Step 4: Download the build artifact
+    - name: Step 4 - Download Solution Artifact
+      uses: actions/download-artifact@v5
+      with:
+        name: ${{ inputs.artifactName }}
+        path: .\artifacts
+        run-id: ${{ inputs.buildRunId }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+
+    # Step 5: Verify artifact contents
+    - name: Step 5 - Verify Artifact Contents
+      shell: pwsh
+      run: |
+        Write-Host "Artifact contents:"
+        Get-ChildItem -Path ".\artifacts" -Recurse | ForEach-Object {
+          Write-Host "  - $($_.Name) ($([math]::Round($_.Length / 1MB, 2)) MB)"
+        }
+        
+        # Determine which file to import based on input
+        $solutionType = "${{ inputs.solutionFile }}".ToLower()
+        $solutionFiles = Get-ChildItem -Path ".\artifacts\*_$solutionType.zip"
+        
+        if ($solutionFiles.Count -eq 0) {
+          Write-Error "No $solutionType solution file found in artifact"
+          exit 1
+        }
+        
+        Write-Host "`nSolution file to import: $($solutionFiles[0].Name)"
+
+    # Step 6: Determine solution file path for import
+    - name: Step 6 - Determine Solution File Path
+      id: solution-path
+      shell: pwsh
+      run: |
+        # Determine which solution file to import
+        $solutionType = "${{ inputs.solutionFile }}".ToLower()
+        $solutionFile = Get-ChildItem -Path ".\artifacts\*_$solutionType.zip" | Select-Object -First 1
+        
+        Write-Host "Solution file to import: $($solutionFile.FullName)"
+        
+        # Output for next step
+        "solution-file=$($solutionFile.FullName)" >> $env:GITHUB_OUTPUT
+
+    # Step 7: Import the solution to target environment
+    - name: Step 7 - Import Solution
+      uses: microsoft/powerplatform-actions/import-solution@v1
+      with:
+        environment-url: ${{ inputs.targetEnvironmentUrl }}
+        app-id: ${{ vars.CLIENTID }}
+        tenant-id: ${{ vars.TENANTID }}
+        client-secret: ${{ secrets.CLIENTSECRET }}
+        solution-file: ${{ steps.solution-path.outputs.solution-file }}
+        force-overwrite: true
+        publish-changes: ${{ inputs.publishWorkflows }}
+        skip-dependency-check: false
+        run-asynchronously: false
+
+    # Step 8: Authenticate to Power Platform for PAC CLI commands
+    - name: Step 8 - Authenticate to Power Platform
+      shell: pwsh
+      run: |
+        # Create authentication profile using service principal credentials
+        # This is needed for PAC CLI commands in later steps (like solution list)
+        Write-Host "Authenticating to Power Platform..."
+        pac auth create `
+          --environment "${{ inputs.targetEnvironmentUrl }}" `
+          --applicationId "${{ vars.CLIENTID }}" `
+          --clientSecret "${{ secrets.CLIENTSECRET }}" `
+          --tenant "${{ vars.TENANTID }}"
+        
+        Write-Host "Authentication successful!"
+
+    # Step 8.1: Verify solution was imported
+    - name: Step 8.1 - Verify Import
+      shell: pwsh
+      run: |
+        Write-Host "Listing solutions in target environment..."
+        pac solution list
+
+    # Step 9: Import Summary
+    - name: Step 9 - Import Summary
+      if: success()
+      shell: pwsh
+      run: |
+        Write-Host "`n=========================================="
+        Write-Host "IMPORT SUMMARY"
+        Write-Host "=========================================="
+        Write-Host "Artifact: ${{ inputs.artifactName }}"
+        Write-Host "Solution Type: ${{ inputs.solutionFile }}"
+        Write-Host "Target Environment: ${{ inputs.targetEnvironmentUrl }}"
+        Write-Host "Activate Plugins: ${{ inputs.activatePlugins }}"
+        Write-Host "Publish Workflows: ${{ inputs.publishWorkflows }}"
+        Write-Host "Status: SUCCESS"
+        Write-Host "=========================================="

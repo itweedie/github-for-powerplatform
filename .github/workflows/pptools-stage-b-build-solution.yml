@@ -1,0 +1,132 @@
+name: PPTools - Stage B - Build Solution
+
+on:
+  workflow_dispatch:
+    inputs:
+      solutionName:
+        description: 'Solution Name'
+        required: true
+      buildType:
+        description: 'Build Type'
+        required: true
+        type: choice
+        options:
+          - Both (Managed & Unmanaged)
+          - Managed Only
+          - Unmanaged Only
+        default: 'Both (Managed & Unmanaged)'
+
+jobs:
+  pptools-stage-b-build-solution:
+
+    runs-on: windows-latest
+
+    steps:
+    # Step 1: Checkout the repository to access solution source files
+    - name: Step 1 - Checkout repository
+      uses: actions/checkout@v5
+
+    # Step 2: Install Power Platform Tools
+    - name: Step 2 - Install Power Platform Tools
+      uses: microsoft/powerplatform-actions/actions-install@v1
+
+    # Step 3: Add PAC CLI to PATH (workaround for ENOENT error)
+    - name: Step 3 - Add PAC CLI to PATH
+      shell: pwsh
+      run: |
+        Write-Host "Searching for pac.exe..."
+        $pacPath = Get-ChildItem -Path $env:TEMP -Filter "pac.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        
+        if ($pacPath) {
+          $pacDir = Split-Path $pacPath.FullName -Parent
+          Write-Host "Found PAC CLI at: $($pacPath.FullName)"
+          Write-Host "Adding to PATH: $pacDir"
+          
+          # Add to PATH for this step and subsequent steps
+          echo "$pacDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$pacDir;$env:PATH"
+          
+          # Verify it works (suppress error since help output goes to stderr)
+          $null = & $pacPath.FullName help 2>&1
+          Write-Host "PAC CLI is ready!"
+        } else {
+          Write-Host "ERROR: pac.exe not found in TEMP directory"
+          exit 1
+        }
+
+    # Step 4: Verify solution source files exist
+    - name: Step 4 - Verify Solution Source
+      shell: pwsh
+      run: |
+        # Check if solution folder exists
+        $solutionPath = ".\solutions\${{ inputs.solutionName }}"
+        if (!(Test-Path $solutionPath)) {
+          Write-Error "Solution folder not found: $solutionPath"
+          exit 1
+        }
+        
+        Write-Host "Solution source found at: $solutionPath"
+        Write-Host "`nSolution contents:"
+        Get-ChildItem -Path $solutionPath -Recurse -Directory | Select-Object -First 10 | ForEach-Object {
+          Write-Host "  - $($_.FullName.Replace((Get-Location).Path, '.'))"
+        }
+
+    # Step 5: Prepare Output Directory
+    - name: Step 5 - Prepare Output Directory
+      shell: pwsh
+      run: |
+        # Create directory for build outputs
+        New-Item -ItemType Directory -Path ".\out" -Force
+        Write-Host "Output directory created: .\out"
+
+    # Step 6: Pack Unmanaged Solution (if requested)
+    - name: Step 6 - Pack Unmanaged Solution
+      if: inputs.buildType == 'Both (Managed & Unmanaged)' || inputs.buildType == 'Unmanaged Only'
+      uses: microsoft/powerplatform-actions/pack-solution@v1
+      with:
+        solution-folder: 'solutions/${{ inputs.solutionName }}'
+        solution-file: 'out/${{ inputs.solutionName }}_unmanaged.zip'
+        solution-type: 'Unmanaged'
+
+    # Step 7: Pack Managed Solution (if requested)
+    - name: Step 7 - Pack Managed Solution
+      if: inputs.buildType == 'Both (Managed & Unmanaged)' || inputs.buildType == 'Managed Only'
+      uses: microsoft/powerplatform-actions/pack-solution@v1
+      with:
+        solution-folder: 'solutions/${{ inputs.solutionName }}'
+        solution-file: 'out/${{ inputs.solutionName }}_managed.zip'
+        solution-type: 'Managed'
+
+    # Step 8: Upload solution packages as artifacts
+    - name: Step 8 - Upload Solution Artifacts
+      uses: actions/upload-artifact@v6
+      with:
+        name: ${{ inputs.solutionName }}-solution-${{ github.run_number }}
+        path: .\out\*.zip
+        retention-days: 90  # Keep artifacts for 90 days
+        if-no-files-found: error  # Fail if no files were created
+
+    # Step 9: Create build summary
+    - name: Step 9 - Build Summary
+      shell: pwsh
+      run: |
+        Write-Host "`n=========================================="
+        Write-Host "BUILD SUMMARY"
+        Write-Host "=========================================="
+        Write-Host "Solution Name: ${{ inputs.solutionName }}"
+        Write-Host "Build Type: ${{ inputs.buildType }}"
+        Write-Host "Build Number: ${{ github.run_number }}"
+        Write-Host "Build Run ID: ${{ github.run_id }}"
+        Write-Host "Artifact Name: ${{ inputs.solutionName }}-solution-${{ github.run_number }}"
+        Write-Host "`nPackaged Files:"
+        Get-ChildItem -Path ".\out\*.zip" | ForEach-Object {
+          Write-Host "  - $($_.Name) ($([math]::Round($_.Length / 1MB, 2)) MB)"
+        }
+        Write-Host "`n=========================================="
+        Write-Host "READY FOR STAGE C (Import Solution)"
+        Write-Host "=========================================="
+        Write-Host "Use these values when running Stage C:"
+        Write-Host "  Build Artifact Name: ${{ inputs.solutionName }}-solution-${{ github.run_number }}"
+        Write-Host "  Build Workflow Run ID: ${{ github.run_id }}"
+        Write-Host "  Solution File: Managed or Unmanaged"
+        Write-Host "=========================================="

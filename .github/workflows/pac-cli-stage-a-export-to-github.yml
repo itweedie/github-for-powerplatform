@@ -1,0 +1,225 @@
+# GitHub Actions workflow to export and unpack Power Platform solutions using PAC CLI
+name: PAC CLI - Stage A - Export to GitHub
+
+# Trigger: Manual workflow dispatch from GitHub Actions UI
+on:
+  workflow_dispatch:
+    inputs:
+      # The URL of your Power Platform environment (e.g., https://myenv.crm.dynamics.com)
+      environmentUrl:
+        description: 'Environment URL (e.g., https://myenv.crm.dynamics.com)'
+        required: true
+      # The unique name of the solution to export (not display name)
+      solutionName:
+        description: 'Solution Name'
+        required: true
+      # The branch name to commit the unpacked solution to
+      branchName:
+        description: 'Branch Name (e.g., main, dev, feature/solution-updates)'
+        required: true
+        default: 'solution-export-from-source'
+
+jobs:
+  pac-cli-stage-a-export-to-github:
+    runs-on: windows-latest  # Run on Windows to support PAC CLI
+    
+    permissions:
+      contents: write  # Allow workflow to push commits to repository
+    
+    steps:
+    # Step 1: Checkout the repository to access any files needed
+    - name: Step 1 - Checkout repository
+      uses: actions/checkout@v5
+      with:
+        fetch-depth: 0  # Fetch all history for all branches
+        token: ${{ secrets.GITHUB_TOKEN }}  # Use GitHub token for pushing
+
+    # Step 2: Download and install PAC CLI directly from NuGet (no marketplace action needed)
+    - name: Step 2 - Download and Install PAC CLI
+      shell: pwsh
+      run: |
+        # Download the latest PAC CLI package from NuGet
+        Write-Host "Downloading PAC CLI..."
+        $pacNugetUrl = "https://www.nuget.org/api/v2/package/Microsoft.PowerApps.CLI"
+        $outPath = "$env:TEMP\pac.nupkg"
+        Invoke-WebRequest -Uri $pacNugetUrl -OutFile $outPath
+        
+        # Extract the NuGet package (it's just a zip file)
+        Write-Host "Extracting PAC CLI..."
+        $extractPath = "$env:TEMP\pac"
+        Expand-Archive -Path $outPath -DestinationPath $extractPath -Force
+        
+        # Add PAC CLI to the system PATH so it can be called from any step
+        Write-Host "Adding PAC CLI to PATH..."
+        $pacPath = "$extractPath\tools"
+        echo "$pacPath" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        
+        Write-Host "PAC CLI installed successfully"
+
+    # Step 3: Verify PAC CLI is working correctly
+    - name: Step 3 - Verify PAC CLI Installation
+      shell: pwsh
+      run: |
+        # Display PAC CLI version and available commands
+        pac
+
+    # Step 4: Authenticate to Power Platform using service principal (app registration)
+    - name: Step 4 - Authenticate to Power Platform
+      shell: pwsh
+      run: |
+        # Create authentication profile using service principal credentials
+        # Requires: CLIENTID (var), TENANTID (var), CLIENTSECRET (secret)
+        Write-Host "Authenticating to Power Platform..."
+        pac auth create `
+          --environment "${{ inputs.environmentUrl }}" `
+          --applicationId "${{ vars.CLIENTID }}" `
+          --clientSecret "${{ secrets.CLIENTSECRET }}" `
+          --tenant "${{ vars.TENANTID }}"
+
+    # Step 5: Increment the solution version in the source environment
+    - name: Step 5 - Increment Solution Version
+      shell: pwsh
+      run: |
+        # Increment the solution version number (e.g., 1.0.0.1 -> 1.0.0.2)
+        # This updates the version in the Power Platform environment before export
+        Write-Host "Getting current solution version for: ${{ inputs.solutionName }}"
+        
+        # Get current version
+        $versionOutput = pac solution online-version --solution-name "${{ inputs.solutionName }}"
+        Write-Host "Version output: $versionOutput"
+        
+        # Parse the version from output (format: "Solution version: 1.0.0.0")
+        $currentVersion = $versionOutput | Select-String -Pattern "(\d+\.\d+\.\d+\.\d+)" | ForEach-Object { $_.Matches.Value }
+        
+        if ($currentVersion) {
+          Write-Host "Current version: $currentVersion"
+          
+          # Split version into parts and increment the revision (last number)
+          $versionParts = $currentVersion.Split('.')
+          $versionParts[3] = [int]$versionParts[3] + 1
+          $newVersion = $versionParts -join '.'
+          
+          Write-Host "New version: $newVersion"
+          
+          # Set the new version
+          pac solution online-version `
+            --solution-name "${{ inputs.solutionName }}" `
+            --solution-version $newVersion
+          
+          Write-Host "Solution version updated successfully!"
+        } else {
+          Write-Host "Warning: Could not parse current version. Skipping version increment."
+        }
+
+    # Step 6: Export the solution from the environment as an unmanaged .zip file
+    - name: Step 6 - Export Solution
+      shell: pwsh
+      run: |
+        # Export both managed and unmanaged versions of the solution
+        Write-Host "Exporting unmanaged solution: ${{ inputs.solutionName }}"
+        pac solution export `
+          --path "${{ inputs.solutionName }}.zip" `
+          --name "${{ inputs.solutionName }}" `
+          --managed false `
+          --overwrite
+        
+        Write-Host "Exporting managed solution: ${{ inputs.solutionName }}"
+        pac solution export `
+          --path "${{ inputs.solutionName }}_managed.zip" `
+          --name "${{ inputs.solutionName }}" `
+          --managed true `
+          --overwrite
+
+    # Step 7: Unpack the solution into source-controllable files
+    # This extracts canvas apps, environment variables, and connection references
+    - name: Step 7 - Unpack Solution 
+      shell: pwsh
+      run: |
+        # Unpack solution with canvas app processing enabled
+        # --processCanvasApps: Unpacks canvas apps into editable source files (.pa.yaml, .json)
+        # --packagetype Both: Extracts both managed and unmanaged components
+        # --allowDelete/allowWrite: Allows overwriting existing files
+        Write-Host "Unpacking solution with canvas apps..."
+        New-Item -ItemType Directory -Path ".\solutions" -Force
+        pac solution unpack `
+          --zipfile "${{ inputs.solutionName }}.zip" `
+          --folder ".\solutions\${{ inputs.solutionName }}" `
+          --packagetype Both `
+          --allowDelete `
+          --allowWrite
+
+    # Step 8: Create deployment settings file for the solution
+    # This generates a settings file containing environment variables and connection references
+    - name: Step 8 - Create Solution Settings
+      shell: pwsh
+      run: |
+        # Create deployment settings file
+        # This file contains all environment variables and connection references that need to be configured during import
+        Write-Host "Creating solution deployment settings file..."
+        pac solution create-settings `
+          --solution-zip "${{ inputs.solutionName }}.zip" `
+          --settings-file ".\solutions\${{ inputs.solutionName }}-deploymentsettings.json"
+        
+        Write-Host "Deployment settings file created successfully!"
+        
+        # Display the settings file content
+        if (Test-Path ".\solutions\${{ inputs.solutionName }}-deploymentsettings.json") {
+          Write-Host "`nSettings file content:"
+          Get-Content ".\solutions\${{ inputs.solutionName }}-deploymentsettings.json" | Write-Host
+        }
+
+    # Step 9: Configure Git and commit changes to the specified branch
+    - name: Step 9a - Configure Git
+      shell: pwsh
+      run: |
+        # Configure Git user for commits
+        git config user.name "GitHub Actions Bot"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+
+    - name: Step 9b - Create or Switch to Branch
+      shell: pwsh
+      run: |
+        # Create new branch or switch to existing branch
+        Write-Host "Switching to branch: ${{ inputs.branchName }}"
+        git fetch origin
+        
+        # Check if branch exists remotely
+        $branchExists = git ls-remote --heads origin ${{ inputs.branchName }}
+        if ($branchExists) {
+          Write-Host "Branch exists, checking it out..."
+          git checkout ${{ inputs.branchName }}
+          git pull origin ${{ inputs.branchName }}
+        } else {
+          Write-Host "Creating new branch..."
+          git checkout -b ${{ inputs.branchName }}
+        }
+
+    - name: Step 9c - Commit Solution Changes
+      shell: pwsh
+      run: |
+        # Add all solution files and component summary to git
+        Write-Host "Adding solution files to git..."
+        git add solutions/${{ inputs.solutionName }}/
+        
+        # Check if there are changes to commit
+        $changes = git status --porcelain
+        if ($changes) {
+          Write-Host "Committing changes..."
+          git commit -m "Solution export: ${{ inputs.solutionName }} - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+          
+          Write-Host "Pushing to branch: ${{ inputs.branchName }}"
+          git push origin ${{ inputs.branchName }}
+        } else {
+          Write-Host "No changes to commit"
+        }
+
+    # Step 10: Upload all outputs as artifacts for download
+    - name: Step 10 - Upload Artifacts
+      if: always()  # Always run this step, even if previous steps fail
+      uses: actions/upload-artifact@v6
+      with:
+        name: pac-cli-outputs
+        path: |
+          *.zip
+          solutions/
+        if-no-files-found: ignore  # Don't fail if no files to upload

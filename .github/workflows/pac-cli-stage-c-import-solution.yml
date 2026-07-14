@@ -1,0 +1,187 @@
+# GitHub Actions workflow to import Power Platform solutions to target environment
+name: PAC CLI - Stage C - Import Solution
+
+# Trigger: Manual workflow dispatch from GitHub Actions UI
+on:
+  workflow_dispatch:
+    inputs:
+      # The target environment URL where the solution will be imported
+      targetEnvironmentUrl:
+        description: 'Target Environment URL (e.g., https://myenv.crm.dynamics.com)'
+        required: true
+      # The artifact name from a previous build (e.g., SolutionName-solution-123)
+      artifactName:
+        description: 'Build Artifact Name (e.g., SolutionName-solution-123)'
+        required: true
+      # The workflow run ID from the build stage (visible in the URL of the build workflow run)
+      buildRunId:
+        description: 'Build Workflow Run ID (from Stage B workflow run URL)'
+        required: true
+      # Which solution file to import from the artifact
+      solutionFile:
+        description: 'Solution File to Import'
+        required: true
+        type: choice
+        options:
+          - Managed
+          - Unmanaged
+        default: 'Managed'
+      # Whether to activate plugins and workflows
+      activatePlugins:
+        description: 'Activate Plugins'
+        required: true
+        type: boolean
+        default: true
+      # Whether to overwrite customizations
+      publishWorkflows:
+        description: 'Publish Workflows'
+        required: true
+        type: boolean
+        default: true
+
+jobs:
+  pac-cli-import-solution-stage-c:
+    runs-on: windows-latest  # Run on Windows to support PAC CLI
+    
+    permissions:
+      actions: read  # Required to download artifacts from other workflow runs
+      contents: read  # Required to checkout repository
+    
+    steps:
+    # Step 1: Checkout repository (mainly for any deployment settings files)
+    - name: Step 1 - Checkout repository
+      uses: actions/checkout@v5
+
+    # Step 2: Download and install PAC CLI directly from NuGet
+    - name: Step 2 - Download and Install PAC CLI
+      shell: pwsh
+      run: |
+        # Download the latest PAC CLI package from NuGet
+        Write-Host "Downloading PAC CLI..."
+        $pacNugetUrl = "https://www.nuget.org/api/v2/package/Microsoft.PowerApps.CLI"
+        $outPath = "$env:TEMP\pac.nupkg"
+        Invoke-WebRequest -Uri $pacNugetUrl -OutFile $outPath
+        
+        # Extract the NuGet package (it's just a zip file)
+        Write-Host "Extracting PAC CLI..."
+        $extractPath = "$env:TEMP\pac"
+        Expand-Archive -Path $outPath -DestinationPath $extractPath -Force
+        
+        # Add PAC CLI to the system PATH so it can be called from any step
+        Write-Host "Adding PAC CLI to PATH..."
+        $pacPath = "$extractPath\tools"
+        echo "$pacPath" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        
+        Write-Host "PAC CLI installed successfully"
+
+    # Step 3: Verify PAC CLI is working correctly
+    - name: Step 3 - Verify PAC CLI Installation
+      shell: pwsh
+      run: |
+        # Display PAC CLI version and available commands
+        pac 
+
+    # Step 4: Download the build artifact
+    - name: Step 4 - Download Solution Artifact
+      uses: actions/download-artifact@v5
+      with:
+        name: ${{ inputs.artifactName }}
+        path: .\artifacts
+        run-id: ${{ inputs.buildRunId }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+
+    # Step 5: Verify artifact contents
+    - name: Step 5 - Verify Artifact Contents
+      shell: pwsh
+      run: |
+        Write-Host "Artifact contents:"
+        Get-ChildItem -Path ".\artifacts" -Recurse | ForEach-Object {
+          Write-Host "  - $($_.Name) ($([math]::Round($_.Length / 1MB, 2)) MB)"
+        }
+        
+        # Determine which file to import based on input
+        $solutionType = "${{ inputs.solutionFile }}".ToLower()
+        $solutionFiles = Get-ChildItem -Path ".\artifacts\*_$solutionType.zip"
+        
+        if ($solutionFiles.Count -eq 0) {
+          Write-Error "No $solutionType solution file found in artifact"
+          exit 1
+        }
+        
+        Write-Host "`nSolution file to import: $($solutionFiles[0].Name)"
+
+    # Step 6: Authenticate to Power Platform target environment
+    - name: Step 6 - Authenticate to Power Platform
+      shell: pwsh
+      run: |
+        # Create authentication profile using service principal credentials
+        # Requires: CLIENTID (var), TENANTID (var), CLIENTSECRET (secret)
+        Write-Host "Authenticating to Power Platform..."
+        pac auth create `
+          --environment "${{ inputs.targetEnvironmentUrl }}" `
+          --applicationId "${{ vars.CLIENTID }}" `
+          --clientSecret "${{ secrets.CLIENTSECRET }}" `
+          --tenant "${{ vars.TENANTID }}"
+        
+        Write-Host "Authentication successful!"
+
+    # Step 7: Import the solution to target environment
+    - name: Step 7 - Import Solution
+      shell: pwsh
+      run: |
+        # Determine which solution file to import
+        $solutionType = "${{ inputs.solutionFile }}".ToLower()
+        $solutionFile = Get-ChildItem -Path ".\artifacts\*_$solutionType.zip" | Select-Object -First 1
+        
+        Write-Host "Importing solution: $($solutionFile.Name)"
+        Write-Host "Target environment: ${{ inputs.targetEnvironmentUrl }}"
+        
+        # Build import command with options
+        $importArgs = @(
+          "solution", "import",
+          "--path", $solutionFile.FullName,
+          "--force-overwrite"
+        )
+        
+        if ("${{ inputs.activatePlugins }}" -eq "true") {
+          $importArgs += "--activate-plugins"
+        }
+        
+        if ("${{ inputs.publishWorkflows }}" -eq "true") {
+          $importArgs += "--publish-changes"
+        }
+        
+        Write-Host "Import command: pac $($importArgs -join ' ')"
+        
+        # Execute import
+        & pac @importArgs
+        
+        if ($LASTEXITCODE -eq 0) {
+          Write-Host "`nSolution imported successfully!"
+        } else {
+          Write-Error "Solution import failed with exit code: $LASTEXITCODE"
+          exit $LASTEXITCODE
+        }
+
+    # Step 8: Verify solution was imported
+    - name: Step 8 - Verify Import
+      shell: pwsh
+      run: |
+        Write-Host "Listing solutions in target environment..."
+        pac solution list
+
+    # Step 9: Import Summary
+    - name: Step 9 - Import Summary
+      if: success()
+      shell: pwsh
+      run: |
+        Write-Host "`n=========================================="
+        Write-Host "IMPORT SUMMARY"
+        Write-Host "=========================================="
+        Write-Host "Artifact: ${{ inputs.artifactName }}"
+        Write-Host "Solution Type: ${{ inputs.solutionFile }}"
+        Write-Host "Target Environment: ${{ inputs.targetEnvironmentUrl }}"
+        Write-Host "Activate Plugins: ${{ inputs.activatePlugins }}"
+        Write-Host "Publish Workflows: ${{ inputs.publishWorkflows }}"
+        Write-Host "Status: SUCCESS"
+        Write-Host "=========================================="
